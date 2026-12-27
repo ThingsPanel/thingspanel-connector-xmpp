@@ -1,0 +1,5 @@
+# XMPP connector preview
+Apache-2.0. RFC 6120/6121 client connection via TLS (STARTTLS or direct); XMPP device must send a normal/direct chat body holding a flat JSON object to the connector account. Configure one dedicated connector JID, password, server host:port, TLS mode, optional added trust root and explicit authorized sender_jids (bare JIDs). Server TLS hostname validation uses the JID domain; plaintext credentials are prohibited; only direct chat/normal messages with an allowed server-authenticated bare sender are accepted. Groupchat and unapproved JID rejected. No roster discovery, service commands, pubsub, arbitrary XMPP IoT sensor XEPs, offline durable queue or downlink. The actual JSON body is a documented application-specific profile rather than a standard XMPP sensor format.
+
+References: https://xmpp.org/rfcs/rfc6120.html and https://xmpp.org/rfcs/rfc6121.html ; https://github.com/xmppo/go-xmpp .
+Run go test ./... . Test fixtures use synthetic Chat objects and validate options/identity. No external XMPP server auth/TLS or actual device interoperability verified; use real authorized account and device acceptance before release.
