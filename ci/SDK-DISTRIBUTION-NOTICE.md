@@ -1,0 +1,3 @@
+# SDK distribution scope
+
+The `github.com/thingspanel/device-connector-sdk-go` v1.1.0 dependency is associated with the ThingsPanel organization. Its upstream tag does not include a standalone license file. This plugin's Apache-2.0 license covers the plugin source; it is not a representation that the SDK is licensed under Apache-2.0. The ThingsPanel repository administrator commissioned and authorized publication of the connector distribution, including the SDK dependency, on 2026-12-27. No independent SDK relicensing is implied. Preserve upstream attribution and the third-party license files in the image.

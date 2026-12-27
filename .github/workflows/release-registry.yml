@@ -1,0 +1,78 @@
+name: xmpp dual architecture release candidate registry
+on:
+  push:
+    branches: [release/0.1.0]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: github.repository == 'ThingsPanel/thingspanel-connector-xmpp' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+          cache: false
+      - name: Test and compile both release binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod download
+          go test -count=1 ./...
+          mkdir -p /tmp/ftp-release/amd64 /tmp/ftp-release/arm64
+          go list -m -json all > /tmp/ftp-modules.json
+          python3 ci/release-license.py "$PWD" /tmp/ftp-release/licenses /tmp/ftp-modules.json > /tmp/license-inventory.json
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags='-s -w' -o "/tmp/ftp-release/$arch/app" .
+            cp /etc/ssl/certs/ca-certificates.crt "/tmp/ftp-release/$arch/ca-certificates.crt"
+            cp -r /tmp/ftp-release/licenses "/tmp/ftp-release/$arch/licenses"
+            cat > "/tmp/ftp-release/$arch/Dockerfile" <<'EOF'
+          FROM scratch
+          COPY app /app
+          COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+          COPY licenses /usr/share/doc/plugin/
+          USER 65534:65534
+          ENTRYPOINT ["/app"]
+          EOF
+          done
+      - name: Build and test actual amd64 image locally
+        run: |
+          set -euo pipefail
+          docker buildx build --network none --provenance=false --sbom=false --platform linux/amd64 --load -t xmpp-candidate:local /tmp/ftp-release/amd64
+          docker run --rm -d --name ftp-health --read-only --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1::9001 -e CONNECTOR_SERVICE_IDENTIFIER=xmpp -e CONNECTOR_INSTANCE_ID=ftp-ci -e THINGSPANEL_BACKEND_URL=http://127.0.0.1:9 -e TP_MQTT_BROKER=tcp://127.0.0.1:9 xmpp-candidate:local
+          trap 'docker rm -f ftp-health >/dev/null 2>&1 || true' EXIT
+          port=$(docker port ftp-health 9001/tcp | sed 's/^127\.0\.0\.1://')
+          for n in $(seq 1 30); do curl -fsS --max-time 1 "http://127.0.0.1:$port/health" > /tmp/ftp-health.json && break; sleep 1; done
+          jq -e '.status=="ok" and .serviceIdentifier=="xmpp"' /tmp/ftp-health.json
+      - name: Push exact images and inspect registry manifest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=ghcr.io/thingspanel/thingspanel-connector-xmpp
+          printf %s "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          for arch in amd64 arm64; do
+            docker buildx build --network none --provenance=false --sbom=false --platform "linux/$arch" --label "org.opencontainers.image.source=https://github.com/ThingsPanel/thingspanel-connector-xmpp" --label "org.opencontainers.image.revision=$GITHUB_SHA" --push -t "$image:0.1.0-$arch" "/tmp/ftp-release/$arch"
+          done
+          docker buildx imagetools create -t "$image:0.1.0" "$image:0.1.0-amd64" "$image:0.1.0-arm64"
+          docker buildx imagetools inspect "$image:0.1.0" > /tmp/ftp-manifest.txt
+          docker buildx imagetools inspect --raw "$image:0.1.0" > /tmp/ftp-manifest.json
+          jq -e '([.manifests[].platform.architecture]|sort)==["amd64","arm64"] and all(.manifests[]; .platform.os=="linux")' /tmp/ftp-manifest.json
+          digest=$(sed -n 's/^Digest:[[:space:]]*//p' /tmp/ftp-manifest.txt | head -1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p publication-evidence
+          jq -n --arg image "$image@$digest" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{image:$image,source_commit:$commit,run:$run,architectures:["amd64","arm64"],amd64_health:"passed",arm64_runtime:"not executed"}' > publication-evidence/receipt.json
+          cp /tmp/ftp-manifest.json /tmp/license-inventory.json publication-evidence/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-receipt
+          path: publication-evidence/
+          if-no-files-found: error
